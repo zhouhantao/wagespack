@@ -110,7 +110,10 @@ export function estimate(config: Schedule, now: number, day?: string) {
   const elapsed = periods.reduce((total, [start, end]) => total + Math.max(0, Math.min(now, end) - start), 0);
   const base = config.basis === 'month' ? monthDuration(config, date)
     : config.basis === 'day' ? sum(planned?.periods ?? []) : 3600000;
-  const perMs = base > 0 ? new Decimal(config.rate).div(base) : new Decimal(0);
+  const rate = new Decimal(config.rate);
+  // Divide last so a rounded per-millisecond rate cannot move a half-cent below the tie.
+  const amount = base > 0 ? rate.mul(elapsed).div(base) : new Decimal(0);
+  const perMs = base > 0 ? rate.div(base) : new Decimal(0);
   const active = periods.some(([start, end]) => now >= start && now < end);
   const state: 'paid' | 'unpaid' | 'off' | 'waiting' | 'finished' | 'working' | 'break' = exception ?? (!planned ? 'off' : now < planned.start ? 'waiting'
     : now >= planned.end ? 'finished' : active ? 'working' : 'break');
@@ -121,7 +124,7 @@ export function estimate(config: Schedule, now: number, day?: string) {
     if (start && start > now && !config.exceptions[candidate.toString()]) next = start;
   }
   return {
-    date: date.toString(), state, amount: perMs.mul(elapsed), perSecond: active ? perMs.mul(1000) : new Decimal(0),
+    date: date.toString(), state, amount, perSecond: active ? perMs.mul(1000) : new Decimal(0),
     basisHours: base / 3600000, nominalPerSecond: perMs.mul(1000),
     progress: sum(periods) ? elapsed / sum(periods) : 0, next, start: planned?.start, end: eligible ? planned?.end : undefined
   };

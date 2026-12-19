@@ -8,6 +8,15 @@ const schedule: Schedule = {
 const at = (time: string, config = schedule) => estimate(config, new Date(time).getTime());
 
 describe('work estimates', () => {
+  it.each([
+    { basis: 'day', rate: '100', time: '09:45', places: 2, expected: '9.38' },
+    { basis: 'hour', rate: '37.51', time: '09:30', places: 2, expected: '18.76' },
+    { basis: 'month', rate: '3500', time: '09:27', places: 2, expected: '9.38' },
+    { basis: 'day', rate: '100.01', time: '15:00', places: 4, expected: '62.5063' }
+  ] as const)('rounds exact half units up for $basis pay at $time', ({ basis, rate, time, places, expected }) => {
+    const result = at(`2026-11-02T${time}:00+08:00`, { ...schedule, basis, rate });
+    expect(result.amount.toFixed(places)).toBe(expected);
+  });
   it('projects a goal across lunch, the weekend and unpaid leave', () => {
     const config: Schedule = { ...schedule, exceptions: { '2026-11-09': 'unpaid' } };
     const now = Date.parse('2026-11-06T11:30:00+08:00');
