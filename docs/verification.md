@@ -21,3 +21,14 @@
 ## 视觉修订
 
 私人开发版采用直接提取的参考图帧，透明裁切后对齐到统一脚底基线。新增像素对话气泡，随工作状态变化，并用浏览器 E2E 验证单击后显示。UI 采用石灰色物品栏边框、草绿色按钮和格状进度条。含参考图衍生素材的构建单独存放在 artifacts/private-visual-preview/。
+
+## 2026-12-20 · 设置备份、下班提醒与计薪舍入
+
+在 Windows 11 x64 上使用 Node 24、Edge、WebView2 和 Rust MSVC 1.99.1 验证。只使用合成排班、测试金额和仓库占位角色。基线为 `9d76a60`。
+
+- `npm test` 通过 5 个文件的 46 项测试。4 个舍入用例在基线均失败，修复后全部通过。另覆盖备份字段、版本和大小限制，跨夜、休假、夏令时、长暂停和时间回拨。
+- `npm run e2e` 通过 12 项。执行 `npm run build` 后，在 PowerShell 设置 `$env:WAGESPARK_PREVIEW='1'` 并执行 `npm run e2e -- --workers=1`，生产预览同样通过 12 项。额外检查四种语言的 360 像素宽恢复预览，均无横向溢出。
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml` 通过 2 项。`cargo build --locked --release --manifest-path src-tauri/Cargo.toml` 成功生成未签名的 x64 程序。
+- 在隔离的 Windows 桌面和临时 WebView2 配置中启动实际程序。验证桌宠置顶、面板开合、导出并重新选取 JSON、预览取消、确认恢复和双窗同步。用模拟时钟检查默认关闭、开启后到点显示和随后消失。隐藏桌宠后，即使 WebView2 仍报告页面可见，下一班次也没有显示气泡或写入新时间戳。
+
+本轮文件选择和下载由自动化工具驱动，未人工操作系统对话框。未测试真实睡眠唤醒、混合 DPI 多屏和登录自启，未运行远程 CI。
