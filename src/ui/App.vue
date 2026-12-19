@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue';
 import { Decimal } from 'decimal.js';
 import { averageMonth, estimate, projectWorkFinish, typicalShiftHours, validateSchedule, type Schedule } from '../core/earnings';
 import { currentSchedule, periodTotal, queueSchedule, type Version } from '../core/history';
+import { dueShiftEnd } from '../core/shift-reminder';
 import { languages, themes, type DisplaySettings } from '../core/settings-backup';
 import SettingsBackup from './SettingsBackup.vue';
 import { readLocal, writeLocal } from '../platform/storage';
-import { desktopPet, desktopPanel, panel as nativePanel, dragPet, setTopmost, resizePet, setStartup, openPetMenu, onDesktopEvent } from '../platform/desktop';
+import { desktopPet, desktopPanel, isPetVisible, panel as nativePanel, dragPet, setTopmost, resizePet, setStartup, openPetMenu, onDesktopEvent } from '../platform/desktop';
 import PetSprite from '../pet/PetSprite.vue';
 import CustomSprite from '../pet/CustomSprite.vue';
 import { loadCharacter, type Character } from '../pet/character-pack';
@@ -21,7 +22,7 @@ const defaultSchedule: Schedule = {
   rate: '0', basis: 'month', zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00', breakStart: '12:00', breakEnd: '13:00', exceptions: {}
 };
-const defaultPrefs = { character: 'boy' as 'boy' | 'girl', currency: 'CNY', precision: 2, reduced: false, private: false, topmost: true, theme: 'paper', average: false, custom: false, mini: false, language: 'zh', scale: 100, startup: false, idleChat: true };
+const defaultPrefs = { character: 'boy' as 'boy' | 'girl', currency: 'CNY', precision: 2, reduced: false, private: false, topmost: true, theme: 'paper', average: false, custom: false, mini: false, language: 'zh', scale: 100, startup: false, idleChat: true, shiftReminder: false };
 const versions = ref(readLocal<Version[]>('versions', [{ from: 0, schedule: readLocal('schedule', defaultSchedule) }]));
 const prefs = ref({ ...defaultPrefs, ...readLocal('prefs', defaultPrefs) });
 const tr = (label: string) => translate(prefs.value.language, label);
@@ -57,10 +58,33 @@ const goalAmount = ref('');
 const goalShare = ref(20);
 const goalError = ref('');
 const toolsOpen = ref(false);
-const earned = computed(() => {
+const liveEstimate = computed(() => {
   try { return estimate(schedule.value, now.value); }
-  catch { return estimate(defaultSchedule, now.value); }
+  catch { return null; }
 });
+const earned = computed(() => liveEstimate.value ?? estimate(defaultSchedule, now.value));
+const reminderUntil = ref(0);
+function resetReminder() {
+  reminderUntil.value = 0;
+  now.value = Date.now();
+}
+watch([versions, () => prefs.value.shiftReminder], resetReminder, { flush: 'sync' });
+
+async function announceShiftEnd(end: number) {
+  // WebView2 can still report a visible document when Windows has hidden the pet.
+  if (desktopPet && !(await isPetVisible())) return;
+  const claim = () => {
+    const time = Date.now();
+    if (document.hidden || !prefs.value.shiftReminder || time < end || time - end > 60_000) return;
+    if (readLocal('lastShiftEnd', 0) >= end) return;
+    writeLocal('lastShiftEnd', end);
+    reminderUntil.value = time + 10_000;
+    nextIdleAt = time + 28_000;
+  };
+  // Serialize the read/write across tabs on origins that support Web Locks.
+  if (navigator.locks) await navigator.locks.request('wagespark.shiftReminder', claim);
+  else claim();
+}
 const action = computed(() => waving.value ? 'open' : !open.value ? 'idle' : earned.value.state === 'working' ? 'working'
   : earned.value.state === 'break' ? 'break' : 'idle');
 const reduced = computed(() => prefs.value.reduced || matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -277,10 +301,18 @@ onMounted(() => {
   if (desktopPanel) onDesktopEvent('show-settings', edit)?.then(stop => { unlisten.push(stop); }).catch(console.error);
   timer = window.setInterval(() => {
     if (document.hidden) return;
-    now.value = Date.now();
+    const tick = Date.now();
+    // An expired bubble must not reappear if the system clock later moves back.
+    if (reminderUntil.value && (tick < now.value || tick >= reminderUntil.value)) reminderUntil.value = 0;
+    if (!desktopPanel && prefs.value.shiftReminder && (desktopPet || !onboarding.value)) {
+      const end = dueShiftEnd(liveEstimate.value, now.value, tick);
+      if (end !== undefined) announceShiftEnd(end).catch(console.error);
+    }
+    now.value = tick;
     if (!desktopPanel && (!onboarding.value || desktopPet) && prefs.value.idleChat && !prefs.value.mini
         && !open.value && !down && now.value >= nextIdleAt) showGesture(true);
   }, 1000);
+  document.addEventListener('visibilitychange', resetReminder);
   window.addEventListener('keydown', onKey);
   window.addEventListener('storage', storageChanged);
 });
@@ -288,6 +320,7 @@ onUnmounted(() => {
   clearInterval(timer);
   clearTimeout(waveTimer);
   unlisten.forEach(stop => stop());
+  document.removeEventListener('visibilitychange', resetReminder);
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('storage', storageChanged);
 });
@@ -306,8 +339,9 @@ onUnmounted(() => {
       <button type="button" class="quiet" @click="finishWelcome">{{ tr('跳过') }}</button>
     </section>
     <template v-else>
-      <div v-if="!desktopPanel" class="pet-slot" :class="{ 'is-speaking': open || waving || idleChat }">
-      <div v-if="!prefs.mini" class="pet-dialogue" role="status" :aria-label="tr('桌宠对话')"><span :key="dialogue"><b>{{ petName }}</b> · {{ dialogue }}</span></div>
+      <div v-if="!desktopPanel" class="pet-slot" :class="{ 'is-speaking': open || waving || idleChat || reminderUntil }">
+      <div v-if="reminderUntil" class="pet-dialogue" role="status" :aria-label="tr('下班提醒')">{{ tr('到点下班啦！') }}</div>
+      <div v-else-if="!prefs.mini" class="pet-dialogue" role="status" :aria-label="tr('桌宠对话')"><span :key="dialogue"><b>{{ petName }}</b> · {{ dialogue }}</span></div>
       <span v-if="waving && !prefs.mini" :key="gesture" class="pet-sparks" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <button type="button" class="pet-button" :aria-label="tr('桌宠信息')" :aria-expanded="open"
         @click="!desktopPet || $event.detail === 0 ? togglePet() : undefined"
@@ -407,6 +441,8 @@ onUnmounted(() => {
               <label class="full-field">{{ tr('时区') }}<select v-model="draft.zone"><option v-for="zone in zones" :key="zone">{{ zone }}</option></select></label>
             </div>
             <div class="weekday-picker" role="group" :aria-label="tr('工作日')"><label v-for="(label, i) in (prefs.language === 'en' ? ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'] : [...'一二三四五六日'])" :key="label"><input v-model="draft.days" :value="i + 1" type="checkbox"><span>{{ label }}</span></label></div>
+            <label class="shift-opt-in"><input v-model="draftPrefs.shiftReminder" type="checkbox">{{ tr('下班提醒') }}</label>
+            <small>{{ tr('桌宠可见时，班次结束提醒一次。') }}</small>
           </fieldset>
           <fieldset class="settings-group"><legend>{{ tr('桌宠与界面') }}</legend>
           <div class="settings-character">

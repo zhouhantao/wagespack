@@ -1,4 +1,7 @@
 export const english: Record<string, string> = {
+  "下班提醒": "End-of-shift reminder",
+  "到点下班啦！": "Shift over!",
+  "桌宠可见时，班次结束提醒一次。": "Show one reminder at the end of a shift while the pet is visible.",
   "备份与恢复": "Backup and restore",
   "只备份语言、主题、小数位、动画、空闲互动和迷你模式。薪资、排班、愿望和角色保留在本机。": "Back up language, theme, decimal places, animation, idle interactions and mini mode. Pay, schedules, goals and characters stay on this device.",
   "选择本地 JSON 文件（v1，最大 4 KB），预览后再确认。": "Choose a local v1 JSON file (up to 4 KB). Review changes before confirming.",
@@ -135,6 +138,9 @@ export const english: Record<string, string> = {
 };
 
 const traditional: Record<string, string> = {
+  "下班提醒": "下班提醒",
+  "到点下班啦！": "下班時間到！",
+  "桌宠可见时，班次结束提醒一次。": "桌寵可見時，班次結束提醒一次。",
   "备份与恢复": "備份與還原",
   "只备份语言、主题、小数位、动画、空闲互动和迷你模式。薪资、排班、愿望和角色保留在本机。": "只備份語言、主題、小數位、動畫、閒置互動和迷你模式。薪資、排班、願望和角色保留在本機。",
   "选择本地 JSON 文件（v1，最大 4 KB），预览后再确认。": "選擇本機 JSON 檔案（v1，最大 4 KB），預覽後再確認。",
@@ -237,6 +243,9 @@ const traditional: Record<string, string> = {
 };
 
 const japanese: Record<string, string> = {
+  "下班提醒": "終業リマインダー",
+  "到点下班啦！": "終業時間です！",
+  "桌宠可见时，班次结束提醒一次。": "ペットの表示中に、勤務終了を一度だけお知らせします。",
   "备份与恢复": "バックアップと復元",
   "只备份语言、主题、小数位、动画、空闲互动和迷你模式。薪资、排班、愿望和角色保留在本机。": "言語、テーマ、小数桁、アニメーション、待機中の会話、ミニ表示だけを保存します。給与、勤務予定、目標、キャラクターはこの端末に残ります。",
   "选择本地 JSON 文件（v1，最大 4 KB），预览后再确认。": "端末内の v1 JSON ファイル（最大 4 KB）を選び、変更を確認してください。",
