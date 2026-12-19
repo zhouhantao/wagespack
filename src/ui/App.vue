@@ -3,6 +3,8 @@ import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue';
 import { Decimal } from 'decimal.js';
 import { averageMonth, estimate, projectWorkFinish, typicalShiftHours, validateSchedule, type Schedule } from '../core/earnings';
 import { currentSchedule, periodTotal, queueSchedule, type Version } from '../core/history';
+import { languages, themes, type DisplaySettings } from '../core/settings-backup';
+import SettingsBackup from './SettingsBackup.vue';
 import { readLocal, writeLocal } from '../platform/storage';
 import { desktopPet, desktopPanel, panel as nativePanel, dragPet, setTopmost, resizePet, setStartup, openPetMenu, onDesktopEvent } from '../platform/desktop';
 import PetSprite from '../pet/PetSprite.vue';
@@ -14,8 +16,6 @@ import TimePicker from './TimePicker.vue';
 import RollingAmount from './RollingAmount.vue';
 
 const currencies = { CNY: '￥', USD: '$', EUR: '€', JPY: '¥', GBP: '£', HKD: 'HK$', TWD: 'NT$', KRW: '₩' } as const;
-const languages = { zh: '简体中文', 'zh-TW': '繁體中文', en: 'English', ja: '日本語' };
-const themes = { paper: '森林', night: '深夜', ember: '落日余烬', frost: '冰川', orchid: '紫雾' };
 
 const defaultSchedule: Schedule = {
   rate: '0', basis: 'month', zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -27,6 +27,7 @@ const prefs = ref({ ...defaultPrefs, ...readLocal('prefs', defaultPrefs) });
 const tr = (label: string) => translate(prefs.value.language, label);
 watchEffect(() => { document.documentElement.lang = prefs.value.language === 'zh' ? 'zh-CN' : prefs.value.language; });
 const editing = ref(false);
+const backupOpen = ref(false);
 const onboarding = ref(!readLocal('welcomed', false));
 const draft = ref<Schedule>(structuredClone(defaultSchedule));
 const draftPrefs = ref({ ...defaultPrefs });
@@ -133,7 +134,14 @@ function finishWelcome() {
   writeLocal('welcomed', true);
   onboarding.value = false;
 }
+function restoreDisplay(display: DisplaySettings) {
+  const next = { ...prefs.value, ...display };
+  // A single atomic storage write must succeed before either window sees new preferences.
+  writeLocal('prefs', next);
+  prefs.value = next;
+}
 function edit() {
+  backupOpen.value = false;
   const latest = versions.value.at(-1)?.schedule ?? schedule.value;
   draft.value = { ...latest, days: [...latest.days], exceptions: { ...latest.exceptions } };
   draftPrefs.value = { ...prefs.value };
@@ -207,6 +215,7 @@ function addGoal() {
   goalName.value = ''; goalAmount.value = '';
 }
 function close() {
+  backupOpen.value = false;
   editing.value = false;
   open.value = false;
   if (desktopPanel) nativePanel(true)?.catch(console.error);
@@ -311,7 +320,8 @@ onUnmounted(() => {
       </div>
       <section v-if="!desktopPet && (desktopPanel || open)" class="panel dashboard" :class="{ 'panel-entering': open }" :aria-label="tr('工资面板')">
         <header class="panel-bar"><div class="eyebrow"><i class="block-icon" aria-hidden="true"></i> wagespack <small>{{ earned.date }}</small></div><button type="button" :aria-label="tr('收起面板')" @click="close">×</button></header>
-        <template v-if="!editing">
+        <SettingsBackup v-if="backupOpen" :saved="prefs" :restore="restoreDisplay" @back="backupOpen = false" />
+        <template v-else-if="!editing">
           <div class="earnings">
           <div class="status" :data-state="earned.state">{{ tr(states[earned.state]) }}</div>
           <p class="subtle earnings-label">{{ tr('今日估算') }}</p>
@@ -350,7 +360,11 @@ onUnmounted(() => {
             </template>
             <p v-else-if="!prefs.private" class="goal-eta">{{ tr('此愿望的币种与当前设置不同。') }}</p>
           </div>
-          <footer><button type="button" @click="edit">{{ tr('设置') }}</button><button type="button" :aria-expanded="toolsOpen" @click="toolsOpen = !toolsOpen">{{ tr('愿望 / 日历') }}</button></footer>
+          <footer>
+            <button type="button" @click="edit">{{ tr('设置') }}</button>
+            <button type="button" :aria-expanded="toolsOpen" @click="toolsOpen = !toolsOpen">{{ tr('愿望 / 日历') }}</button>
+            <button type="button" @click="backupOpen = true">{{ tr('备份与恢复') }}</button>
+          </footer>
           <section v-if="toolsOpen" class="tools">
             <h2>{{ tr('本月估算') }}</h2><strong>{{ money(monthly) }}</strong>
             <form class="goal-form" @submit.prevent="addGoal">
