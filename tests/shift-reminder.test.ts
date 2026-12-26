@@ -29,6 +29,27 @@ describe('shift-end reminders', () => {
       .toBe(Date.parse('2026-11-03T00:00:00+08:00'));
   });
 
+  it('uses the shift start date when New Year’s Day is marked as leave', () => {
+    const holiday: Schedule = { ...night, days: [4, 5], exceptions: { '2027-01-01': 'unpaid' } };
+    const end = '2027-01-01T06:00:00+08:00';
+    expect(due(holiday, end)).toBe(Date.parse(end));
+    expect(due(holiday, '2027-01-02T06:00:00+08:00')).toBeUndefined();
+  });
+
+  it('accepts a 60 second pause but skips one millisecond more', () => {
+    const late = '2026-11-03T06:00:30+08:00';
+    expect(due(night, late, 60_000)).toBe(Date.parse('2026-11-03T06:00:00+08:00'));
+    expect(due(night, late, 60_001)).toBeUndefined();
+  });
+
+  it('reminds at shift end even if the last interval is a break', () => {
+    const finalBreak = { ...night, breakStart: '05:30', breakEnd: '06:00' };
+    const end = '2026-11-03T06:00:00+08:00';
+    expect(due(finalBreak, '2026-11-03T05:30:00+08:00')).toBeUndefined();
+    expect(due(finalBreak, end)).toBe(Date.parse(end));
+    expect(due(finalBreak, '2026-11-03T06:00:01+08:00')).toBeUndefined();
+  });
+
   it.each(['paid', 'unpaid'] as const)('ignores %s leave on the shift start date', kind => {
     expect(due({ ...night, basis: 'month', exceptions: { '2026-11-02': kind } }, '2026-11-03T06:00:00+08:00')).toBeUndefined();
   });

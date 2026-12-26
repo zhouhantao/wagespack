@@ -68,13 +68,14 @@ test('exports only display settings, previews and cancels, then restores just th
 test('a bad file or failed storage write leaves all saved data intact', async ({ page }) => {
   await openBackup(page);
   const before = await saved(page);
-  for (const invalid of ['{', ' '.repeat(4097), backup.replace('"version":1', '"version":2'), backup.replace('"mini":true', '"startup":true')]) {
+  // A UTF-8 BOM counts as three bytes even though the decoder strips it.
+  for (const invalid of ['{', '\uFEFF' + backup.padEnd(4094), backup.replace('"version":1', '"version":2'), backup.replace('"mini":true', '"startup":true')]) {
     await chooseFile(page, invalid);
     await expect(page.getByRole('alert')).toBeVisible();
     await expect(button(page, '确认恢复')).toHaveCount(0);
     expect(await saved(page)).toEqual(before);
   }
-  await chooseFile(page, backup);
+  await chooseFile(page, '\uFEFF' + backup.padEnd(4093));
   await page.evaluate(() => {
     Storage.prototype.setItem = () => { throw new DOMException('Storage full', 'QuotaExceededError'); };
   });
@@ -85,4 +86,52 @@ test('a bad file or failed storage write leaves all saved data intact', async ({
   await button(page, '取消恢复').click();
   await button(page, '返回').click();
   await expect(button(page, '设置')).toBeVisible();
+});
+
+test('restoring over older preferences keeps local changes made after preview', async ({ page }) => {
+  await page.goto('/');
+  const legacy = { character: 'girl', theme: 'night', currency: 'USD', private: false };
+  await page.evaluate(prefs => {
+    localStorage.setItem('wagespark.welcomed', 'true');
+    localStorage.setItem('wagespark.prefs', JSON.stringify(prefs));
+  }, legacy);
+  await page.reload();
+  await button(page, '桌宠信息').click();
+  await button(page, '备份与恢复').click();
+  await chooseFile(page, backup);
+  await expect(page.getByRole('table')).toContainText('深夜');
+
+  // Another window can save before its storage event reaches this preview.
+  const latest = { ...legacy, private: true, startup: true, shiftReminder: true, extra: 'keep' };
+  await page.evaluate(prefs => localStorage.setItem('wagespark.prefs', JSON.stringify(prefs)), latest);
+  await button(page, '确认恢复').click();
+  await expect(button(page, 'Pet dashboard')).toContainText('••••');
+  expect(JSON.parse((await saved(page))['wagespark.prefs'])).toEqual({ ...latest, ...display });
+  await page.reload();
+  await expect(button(page, 'Pet dashboard')).toContainText('••••');
+});
+
+test('a damaged record in another window keeps privacy on and allows retrying the preview', async ({ context }) => {
+  const other = await context.newPage();
+  const page = await context.newPage();
+  await openBackup(page);
+  await other.goto('/');
+  const replace = (text: string) => other.evaluate(value => localStorage.setItem('wagespark.prefs', value), text);
+  const before = { ...JSON.parse((await saved(page))['wagespark.prefs']), mini: true };
+  await replace(JSON.stringify(before));
+  await expect(button(page, '桌宠信息')).toContainText('••••');
+  await chooseFile(page, backup);
+  await expect(page.getByRole('table')).toBeVisible();
+  for (const invalid of ['{', 'null', '[]', '"broken"']) {
+    await replace(invalid);
+    await button(page, '确认恢复').click();
+    expect((await saved(page))['wagespark.prefs']).toBe(invalid);
+    await expect(page.getByRole('alert')).toContainText('未更改');
+    await expect(button(page, '桌宠信息')).toContainText('••••');
+  }
+  await replace(JSON.stringify(before));
+  await button(page, '确认恢复').click();
+  await expect(page.getByText('Settings restored.', { exact: true })).toBeVisible();
+  expect(JSON.parse((await saved(page))['wagespark.prefs'])).toEqual({ ...before, ...display });
+  await expect(button(other, 'Pet dashboard')).toContainText('••••');
 });

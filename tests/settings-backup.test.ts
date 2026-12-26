@@ -19,6 +19,12 @@ describe('local settings backup', () => {
     expect(() => parseBackup(JSON.stringify({ ...backup, display: bad }))).toThrow();
   });
 
+  it('accepts exactly 4096 bytes and rejects one more byte of otherwise valid JSON', () => {
+    const exact = JSON.stringify(backup).padEnd(4096);
+    expect(parseBackup(exact)).toEqual(display);
+    expect(() => parseBackup(exact + ' ')).toThrow();
+  });
+
   it.each([
     ['syntax', '{'], ['empty', ''], ['null', 'null'], ['array', '[]'],
     ['wrong format', JSON.stringify({ ...backup, format: 'settings' })],
@@ -35,6 +41,7 @@ describe('local settings backup', () => {
   it.each([
     { language: 'de' }, { language: 'constructor' }, { theme: '__proto__' }, { precision: 3 }, { precision: '2' },
     { reduced: 1 }, { mini: null }, { idleChat: 'false' }, { startup: true }, { private: false }, { rate: '6000' },
+    { shiftReminder: true }, { lastShiftEnd: 1234 },
   ])('rejects invalid or non-portable fields %j', fields => {
     expect(() => parseBackup(JSON.stringify({ ...backup, display: { ...display, ...fields } }))).toThrow();
   });

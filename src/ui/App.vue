@@ -6,7 +6,7 @@ import { currentSchedule, periodTotal, queueSchedule, type Version } from '../co
 import { dueShiftEnd } from '../core/shift-reminder';
 import { languages, themes, type DisplaySettings } from '../core/settings-backup';
 import SettingsBackup from './SettingsBackup.vue';
-import { readLocal, writeLocal } from '../platform/storage';
+import { claimShiftEnd, readLocal, readPreferences, writeLocal } from '../platform/storage';
 import { desktopPet, desktopPanel, isPetVisible, panel as nativePanel, dragPet, setTopmost, resizePet, setStartup, openPetMenu, onDesktopEvent } from '../platform/desktop';
 import PetSprite from '../pet/PetSprite.vue';
 import CustomSprite from '../pet/CustomSprite.vue';
@@ -24,7 +24,17 @@ const defaultSchedule: Schedule = {
 };
 const defaultPrefs = { character: 'boy' as 'boy' | 'girl', currency: 'CNY', precision: 2, reduced: false, private: false, topmost: true, theme: 'paper', average: false, custom: false, mini: false, language: 'zh', scale: 100, startup: false, idleChat: true, shiftReminder: false };
 const versions = ref(readLocal<Version[]>('versions', [{ from: 0, schedule: readLocal('schedule', defaultSchedule) }]));
-const prefs = ref({ ...defaultPrefs, ...readLocal('prefs', defaultPrefs) });
+const prefs = ref({ ...defaultPrefs });
+function applyPreferences(saved: object) {
+  const next = { ...defaultPrefs, ...saved };
+  next.shiftReminder = next.shiftReminder === true;
+  prefs.value = next;
+}
+function syncPreferences() {
+  try { applyPreferences(readPreferences()); }
+  catch { /* Keep the last valid preferences, including amount masking. */ }
+}
+syncPreferences();
 const tr = (label: string) => translate(prefs.value.language, label);
 watchEffect(() => { document.documentElement.lang = prefs.value.language === 'zh' ? 'zh-CN' : prefs.value.language; });
 const editing = ref(false);
@@ -64,26 +74,31 @@ const liveEstimate = computed(() => {
 });
 const earned = computed(() => liveEstimate.value ?? estimate(defaultSchedule, now.value));
 const reminderUntil = ref(0);
+let reminderGeneration = 0;
 function resetReminder() {
+  // Invalidate work waiting for the native visibility check or another tab's lock.
+  reminderGeneration++;
   reminderUntil.value = 0;
   now.value = Date.now();
 }
 watch([versions, () => prefs.value.shiftReminder], resetReminder, { flush: 'sync' });
 
 async function announceShiftEnd(end: number) {
+  const generation = reminderGeneration;
   // WebView2 can still report a visible document when Windows has hidden the pet.
   if (desktopPet && !(await isPetVisible())) return;
-  const claim = () => {
+  const claim = async () => {
+    // The pet must still be visible after waiting for the lock.
+    if (desktopPet && !(await isPetVisible())) return;
     const time = Date.now();
-    if (document.hidden || !prefs.value.shiftReminder || time < end || time - end > 60_000) return;
-    if (readLocal('lastShiftEnd', 0) >= end) return;
-    writeLocal('lastShiftEnd', end);
+    if (generation !== reminderGeneration || document.hidden || !prefs.value.shiftReminder || time < end || time - end > 60_000) return;
+    if (!claimShiftEnd(end)) return;
     reminderUntil.value = time + 10_000;
     nextIdleAt = time + 28_000;
   };
   // Serialize the read/write across tabs on origins that support Web Locks.
   if (navigator.locks) await navigator.locks.request('wagespark.shiftReminder', claim);
-  else claim();
+  else await claim();
 }
 const action = computed(() => waving.value ? 'open' : !open.value ? 'idle' : earned.value.state === 'working' ? 'working'
   : earned.value.state === 'break' ? 'break' : 'idle');
@@ -159,10 +174,10 @@ function finishWelcome() {
   onboarding.value = false;
 }
 function restoreDisplay(display: DisplaySettings) {
-  const next = { ...prefs.value, ...display };
-  // A single atomic storage write must succeed before either window sees new preferences.
+  // A second window may have saved privacy or desktop options since the preview.
+  const next = { ...readPreferences(), ...display };
   writeLocal('prefs', next);
-  prefs.value = next;
+  applyPreferences(next);
 }
 function edit() {
   backupOpen.value = false;
@@ -281,7 +296,7 @@ function contextMenu() {
   else if (!open.value) togglePet();
 }
 function storageChanged(event: StorageEvent) {
-  if (event.key === 'wagespark.prefs') prefs.value = { ...defaultPrefs, ...readLocal('prefs', defaultPrefs) };
+  if (event.key === 'wagespark.prefs') syncPreferences();
   if (event.key === 'wagespark.versions') versions.value = readLocal('versions', versions.value);
   if (event.key === 'wagespark.character') custom.value = readLocal('character', null);
 }

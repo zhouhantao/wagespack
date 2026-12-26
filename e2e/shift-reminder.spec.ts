@@ -9,6 +9,33 @@ async function startClock(page: Page, time: string) {
   await page.clock.pauseAt(new Date(at));
 }
 
+async function openDayShift(page: Page, shiftReminder: unknown = true) {
+  await startClock(page, '2026-11-02T17:59:58+08:00');
+  await page.addInitScript(enabled => {
+    localStorage.setItem('wagespark.welcomed', 'true');
+    localStorage.setItem('wagespark.prefs', JSON.stringify({ shiftReminder: enabled, idleChat: false }));
+    localStorage.setItem('wagespark.schedule', JSON.stringify({
+      zone: 'Asia/Shanghai', start: '09:00', end: '18:00', breakStart: '', breakEnd: '',
+      rate: '0', basis: 'hour', days: [1, 2, 3], exceptions: {}
+    }));
+  }, shiftReminder);
+  await page.goto('/');
+}
+
+// Hold the same Web Lock as a competing tab, then wait for queued claims to finish.
+async function holdReminderLock(page: Page) {
+  await page.evaluate(() => new Promise<void>(ready => {
+    void navigator.locks.request('wagespark.shiftReminder', () => new Promise<void>(unlock => {
+      window.addEventListener('release-reminder', () => unlock(), { once: true });
+      ready();
+    }));
+  }));
+  return () => page.evaluate(async () => {
+    window.dispatchEvent(new Event('release-reminder'));
+    await navigator.locks.request('wagespark.shiftReminder', () => {});
+  });
+}
+
 test('the reminder is opt-in and appears once even in private mini mode after a clock rollback', async ({ page }) => {
   const before = '2026-11-02T17:59:57+08:00';
   await startClock(page, before);
@@ -67,18 +94,11 @@ test('two visible copies share the reminder and neither replays a missed shift',
   const other = await context.newPage();
   const pages = [page, other];
   for (const tab of pages) {
-    await startClock(tab, '2026-11-02T17:59:58+08:00');
     await tab.addInitScript(() => {
       // Model two simultaneously visible browser windows, regardless of headless tab focus.
       Object.defineProperty(document, 'hidden', { value: false });
-      localStorage.setItem('wagespark.welcomed', 'true');
-      localStorage.setItem('wagespark.prefs', JSON.stringify({ shiftReminder: true, idleChat: false }));
-      localStorage.setItem('wagespark.schedule', JSON.stringify({
-        zone: 'Asia/Shanghai', start: '09:00', end: '18:00', breakStart: '', breakEnd: '',
-        rate: '0', basis: 'hour', days: [1, 2, 3], exceptions: {}
-      }));
     });
-    await tab.goto('/');
+    await openDayShift(tab);
   }
   const advance = (ms: number) => Promise.all(pages.map(tab => tab.clock.runFor(ms)));
   const count = async () => (await banner(page).count()) + (await banner(other).count());
@@ -94,6 +114,93 @@ test('two visible copies share the reminder and neither replays a missed shift',
   expect(await lastEnd(page)).toBe(first);
 });
 
+for (const change of ['hide and return', 'mark leave']) {
+  test(`drops a queued reminder after ${change} and still notifies the next shift`, async ({ page }) => {
+    await openDayShift(page);
+    const release = await holdReminderLock(page);
+    await page.clock.runFor(3000);
+    if (change === 'mark leave') {
+      const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+      await click('桌宠信息');
+      await click('愿望 / 日历');
+      await click('2026-11-02');
+      await click('保存休假');
+      await expect(page.getByText('2026-11-02 · 无薪假')).toBeVisible();
+    } else {
+      await page.evaluate(() => {
+        for (const hidden of [true, false]) {
+          Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
+      });
+    }
+    await release();
+    expect(await lastEnd(page)).toBeNull();
+    await expect(banner(page)).toHaveCount(0);
+    await page.clock.setSystemTime(new Date('2026-11-03T17:59:58+08:00'));
+    await page.clock.runFor(3500);
+    await expect(banner(page)).toBeVisible();
+    expect(await lastEnd(page)).toBe(String(Date.parse('2026-11-03T18:00:00+08:00')));
+  });
+}
+
+for (const value of ['false', 'true']) {
+  test(`legacy string "${value}" keeps reminders off in settings and at shift end`, async ({ page }) => {
+    await openDayShift(page, value);
+    await page.clock.runFor(3500);
+    await page.evaluate(() => navigator.locks.request('wagespark.shiftReminder', () => {}));
+    expect(await lastEnd(page)).toBeNull();
+    await expect(banner(page)).toHaveCount(0);
+    await page.getByRole('button', { name: '桌宠信息' }).click();
+    await page.getByRole('button', { name: '设置' }).click();
+    await expect(page.getByRole('checkbox', { name: '下班提醒' })).not.toBeChecked();
+  });
+}
+
+test('a temporary read failure cannot replay a previously claimed reminder', async ({ page }) => {
+  await openDayShift(page);
+  await page.evaluate(end => {
+    localStorage.setItem('wagespark.lastShiftEnd', String(end));
+    const read = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key) {
+      if (key === 'wagespark.lastShiftEnd') {
+        Storage.prototype.getItem = read;
+        throw new DOMException('Storage unavailable', 'SecurityError');
+      }
+      return read.call(this, key);
+    };
+  }, Date.parse('2026-11-02T18:00:00+08:00'));
+  await page.clock.runFor(3500);
+  await page.evaluate(() => navigator.locks.request('wagespark.shiftReminder', () => {}));
+  await expect(banner(page)).toHaveCount(0);
+  await page.clock.setSystemTime(new Date('2026-11-03T17:59:58+08:00'));
+  await page.clock.runFor(3500);
+  await expect(banner(page)).toBeVisible();
+});
+
+test('a failed timestamp write skips the bubble and a later shift replaces a corrupt marker', async ({ page }) => {
+  await openDayShift(page);
+  await page.evaluate(() => {
+    localStorage.setItem('wagespark.lastShiftEnd', 'broken');
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'wagespark.lastShiftEnd') {
+        Storage.prototype.setItem = write;
+        throw new DOMException('Storage full', 'QuotaExceededError');
+      }
+      write.call(this, key, value);
+    };
+  });
+  await page.clock.runFor(3500);
+  await page.evaluate(() => navigator.locks.request('wagespark.shiftReminder', () => {}));
+  expect(await lastEnd(page)).toBe('broken');
+  await expect(banner(page)).toHaveCount(0);
+  await page.clock.setSystemTime(new Date('2026-11-03T17:59:58+08:00'));
+  await page.clock.runFor(3500);
+  await expect(banner(page)).toBeVisible();
+  expect(await lastEnd(page)).toBe(String(Date.parse('2026-11-03T18:00:00+08:00')));
+});
+
 test('a hidden Windows pet skips the shift even when WebView2 reports a visible document', async ({ page }) => {
   await startClock(page, '2026-11-02T17:59:58+08:00');
   await page.addInitScript(() => {
@@ -107,7 +214,7 @@ test('a hidden Windows pet skips the shift even when WebView2 reports a visible 
     localStorage.setItem('wagespark.prefs', JSON.stringify({ shiftReminder: true, idleChat: false }));
     localStorage.setItem('wagespark.schedule', JSON.stringify({
       zone: 'Asia/Shanghai', start: '09:00', end: '18:00', breakStart: '', breakEnd: '',
-      rate: '0', basis: 'hour', days: [1, 2], exceptions: {}
+      rate: '0', basis: 'hour', days: [1, 2, 3], exceptions: {}
     }));
   });
   await page.goto('/?surface=pet');
@@ -120,7 +227,15 @@ test('a hidden Windows pet skips the shift even when WebView2 reports a visible 
   await page.clock.runFor(2500);
   expect(await lastEnd(page)).toBeNull();
   await page.clock.setSystemTime(new Date('2026-11-03T17:59:58+08:00'));
+  const release = await holdReminderLock(page);
+  await page.clock.runFor(3500);
+  await page.evaluate(() => { document.body.dataset.shown = 'no'; });
+  await release();
+  expect(await lastEnd(page)).toBeNull();
+  await expect(banner(page)).toHaveCount(0);
+  await page.evaluate(() => { document.body.dataset.shown = 'yes'; });
+  await page.clock.setSystemTime(new Date('2026-11-04T17:59:58+08:00'));
   await page.clock.runFor(3500);
   await expect(banner(page)).toBeVisible();
-  expect(await lastEnd(page)).toBe(String(Date.parse('2026-11-03T18:00:00+08:00')));
+  expect(await lastEnd(page)).toBe(String(Date.parse('2026-11-04T18:00:00+08:00')));
 });

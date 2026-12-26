@@ -17,6 +17,16 @@ describe('work estimates', () => {
     const result = at(`2026-11-02T${time}:00+08:00`, { ...schedule, basis, rate });
     expect(result.amount.toFixed(places)).toBe(expected);
   });
+  it.each([
+    { rate: '37.51', places: 2, below: '93.77', rounded: '93.78' },
+    { rate: '37.5111', places: 4, below: '93.7777', rounded: '93.7778' }
+  ])('rounds only at the half unit after a midnight break ($places places)', ({ rate, places, below, rounded }) => {
+    const night = { ...schedule, rate, start: '22:00', end: '06:00', breakStart: '00:00', breakEnd: '00:30' };
+    // 2.5 paid hours at 01:00, with the first two in the previous month.
+    const tie = Date.parse('2027-01-01T01:00:00+08:00');
+    const amount = (delta: number) => estimate(night, tie + delta).amount.toFixed(places);
+    expect([amount(-1), amount(0), amount(1)]).toEqual([below, rounded, rounded]);
+  });
   it('projects a goal across lunch, the weekend and unpaid leave', () => {
     const config: Schedule = { ...schedule, exceptions: { '2026-11-09': 'unpaid' } };
     const now = Date.parse('2026-11-06T11:30:00+08:00');

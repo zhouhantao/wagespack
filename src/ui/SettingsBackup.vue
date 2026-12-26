@@ -58,7 +58,7 @@ function confirmRestore() {
     reset();
     restored.value = true;
   } catch {
-    error.value = '写入失败，原设置未更改。请检查本机存储空间。';
+    error.value = '恢复失败，原设置未更改。请检查本机设置和存储空间后重试。';
   }
 }
 

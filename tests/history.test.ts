@@ -8,6 +8,12 @@ const before: Schedule = {
 };
 const t = (text: string) => Date.parse(text + '+08:00');
 
+test('adds unrounded shift amounts before rounding a period total', () => {
+  const versions = [{ from: 0, schedule: { ...before, rate: '100.005' } }];
+  const total = periodTotal(versions, '2026-11-02', '2026-11-03', t('2026-11-03T18:00:00'));
+  expect(total.toFixed(2)).toBe('200.01');
+});
+
 test('applies a changed salary next shift and keeps the previous shift estimate', () => {
   const now = t('2026-11-03T12:00:00');
   const versions = queueSchedule([{ from: 0, schedule: before }], { ...before, rate: '200' }, now);
