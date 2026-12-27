@@ -4,4 +4,4 @@
 
 `src/ui/overworld.webp` 是为本项目生成的原创场景背景。Minecraft 官网用于视觉参考，项目未引入其站点图片、商标或字体。
 
-直接运行依赖包括 Vue、decimal.js、Temporal polyfill、Tauri 和 Tauri autostart。JavaScript 依赖的许可证信息随 npm 包提供，Rust 依赖的许可证信息随 crate 提供。确切版本见 package-lock.json 和 Cargo.lock。Web 使用系统字体。正式公开发布前审核依赖许可文本、产物通知与名称。
+直接运行依赖包括 Vue、decimal.js、Temporal polyfill、Tauri、Tauri autostart、serde、serde_json、png 和 windows-sys。JavaScript 依赖的许可证信息随 npm 包提供，Rust 依赖的许可证信息随 crate 提供。确切版本见 package-lock.json 和 Cargo.lock。Web 使用系统字体。Windows 版对应的许可文件和版本清单在同一发行页的 Third-Party-Licenses.zip 中。
