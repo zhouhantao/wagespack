@@ -1,30 +1,54 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import motions from './motions.json';
+import badges from './badges.json';
 const props = defineProps<{ variant: 'boy' | 'girl'; action: 'idle' | 'open' | 'working' | 'break'; reduced: boolean; gesture?: number }>();
 const seated = computed(() => props.action === 'working' || props.action === 'break');
 const assets = import.meta.glob<string>('../../private-assets/*.png', { eager: true, import: 'default', query: '?url' });
 const asset = (pose: string) => assets[`../../private-assets/${props.variant}-${pose}.png`];
 const index = ref(0);
-const poses = {
-  boy: ['open-0', 'phone', 'point', 'walk', 'break-1', 'working-0'],
-  girl: ['open-0', 'look', 'think', 'walk', 'break-1', 'working-0']
-};
-const frame = computed(() => {
-  const gesture = props.action === 'open' && props.gesture !== undefined ? poses[props.variant][props.gesture % 6] : undefined;
-  return (gesture && asset(gesture)) || asset(`${props.action}-${index.value}`) || asset('idle');
+const move = computed(() => props.action === 'open' && props.gesture !== undefined
+  ? motions[props.gesture % motions.length] : undefined);
+const step = computed(() => move.value?.frames[index.value]);
+const badge = computed(() => step.value && move.value && !props.reduced
+  ? badges[move.value.badge as keyof typeof badges] : undefined);
+const pose = computed(() => {
+  const p = step.value?.[0];
+  if (p === 'peek') return props.variant === 'girl' ? 'look' : 'phone';
+  if (p === 'point' && props.variant === 'girl') return 'think';
+  return typeof p === 'string' ? p : move.value ? 'idle' : `${props.action}-${index.value}`;
 });
-watch(() => [props.variant, props.action, props.reduced] as const, ([, action, reduced], _, cleanup) => {
+const frame = computed(() => asset(pose.value) || asset('idle'));
+const offset = computed(() => step.value && !props.reduced ? {
+  translate: `${Number(step.value[2]) / 1.52}% ${Number(step.value[3]) / 1.81}%`
+} : {});
+watch(() => [props.variant, props.action, props.reduced, props.gesture] as const, ([, action, reduced], _, cleanup) => {
   index.value = 0;
-  if (reduced || action === 'idle' || (action === 'open' && props.gesture !== undefined) || !asset(`${action}-1`)) return;
-  const timer = window.setInterval(() => { index.value = 1 - index.value; },
-    action === 'break' ? 800 : action === 'working' ? 360 : 260);
-  cleanup(() => window.clearInterval(timer));
+  if (reduced || action === 'idle') return;
+  let timer: number;
+  if (move.value) {
+    const advance = () => {
+      if (!step.value) return;
+      timer = window.setTimeout(() => { index.value++; advance(); }, Number(step.value[1]));
+    };
+    advance();
+  } else if (asset(`${action}-1`)) {
+    timer = window.setInterval(() => { index.value = 1 - index.value; },
+      action === 'break' ? 800 : action === 'working' ? 360 : 260);
+  }
+  cleanup(() => window.clearTimeout(timer));
 }, { immediate: true });
 </script>
 
 <template>
-  <img v-if="frame" class="sprite reference-sprite" :src="frame" :class="[action, { reduced }]" alt="" draggable="false">
-  <svg v-else viewBox="0 0 52 66" class="sprite" :class="[action, { reduced }]" aria-hidden="true" shape-rendering="crispEdges">
+  <svg v-if="badge" class="motion-badge" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"
+    :style="{ top: (8 - (index % 3) * 2) + '%' }" :fill="badge.color">
+    <g v-for="(row, y) in badge.rows" :key="y">
+      <template v-for="(v, x) in row" :key="x"><rect v-if="v === '1'" :x="x" :y="y" width="1" height="1" /></template>
+    </g>
+  </svg>
+  <img v-if="frame" class="sprite reference-sprite" :src="frame" :style="offset" :class="[action, { reduced }]" alt="" draggable="false">
+  <svg v-else viewBox="0 0 52 66" :style="offset" class="sprite" :class="[action, { reduced }]" aria-hidden="true" shape-rendering="crispEdges">
     <g :transform="seated ? 'translate(0 7) scale(1 .89)' : ''">
       <path v-if="variant === 'girl'" fill="#342421" d="M10 8h30v6h6v28H6V19h4z"/>
       <g v-if="seated">

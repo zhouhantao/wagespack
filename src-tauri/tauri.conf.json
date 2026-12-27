@@ -9,6 +9,7 @@
     "windows": [
       {
         "label": "pet",
+        "create": false,
         "title": "wagespack Pet",
         "url": "index.html?surface=pet",
         "width": 152,
@@ -23,13 +24,17 @@
       },
       {
         "label": "panel",
+        "create": false,
         "title": "wagespack Panel",
         "url": "index.html?surface=panel",
         "width": 408,
-        "height": 390,
+        "height": 484,
+        "minWidth": 318,
+        "minHeight": 300,
         "decorations": false,
         "alwaysOnTop": true,
         "resizable": true,
+        "backgroundColor": "#16241e",
         "visible": false,
         "skipTaskbar": true
       }

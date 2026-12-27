@@ -7,7 +7,9 @@ import { dueShiftEnd } from '../core/shift-reminder';
 import { languages, themes, type DisplaySettings } from '../core/settings-backup';
 import SettingsBackup from './SettingsBackup.vue';
 import { claimShiftEnd, readLocal, readPreferences, writeLocal } from '../platform/storage';
-import { desktopPet, desktopPanel, isPetVisible, panel as nativePanel, dragPet, setTopmost, resizePet, setStartup, openPetMenu, onDesktopEvent } from '../platform/desktop';
+import { desktopPet, desktopPanel, isPetVisible, panel as nativePanel, dragPet, syncPet, editorOpen, desktopReady, setStartup, openPetMenu, onDesktopEvent } from '../platform/desktop';
+import motions from '../pet/motions.json';
+import { liveReason, residentOptions } from '../pet/residency';
 import PetSprite from '../pet/PetSprite.vue';
 import CustomSprite from '../pet/CustomSprite.vue';
 import { loadCharacter, type Character } from '../pet/character-pack';
@@ -22,7 +24,7 @@ const defaultSchedule: Schedule = {
   rate: '0', basis: 'month', zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   days: [1, 2, 3, 4, 5], start: '09:00', end: '18:00', breakStart: '12:00', breakEnd: '13:00', exceptions: {}
 };
-const defaultPrefs = { character: 'boy' as 'boy' | 'girl', currency: 'CNY', precision: 2, reduced: false, private: false, topmost: true, theme: 'paper', average: false, custom: false, mini: false, language: 'zh', scale: 100, startup: false, idleChat: true, shiftReminder: false };
+const defaultPrefs = { character: 'boy' as 'boy' | 'girl', currency: 'CNY', precision: 2, reduced: false, private: false, topmost: true, theme: 'paper', average: false, custom: false, mini: false, language: 'zh', scale: 100, startup: false, idleChat: true, shiftReminder: false, liveChat: false };
 const versions = ref(readLocal<Version[]>('versions', [{ from: 0, schedule: readLocal('schedule', defaultSchedule) }]));
 const prefs = ref({ ...defaultPrefs });
 function applyPreferences(saved: object) {
@@ -50,7 +52,17 @@ let nextIdleAt = Date.now() + 28000;
 const gesture = ref(-1);
 const previewGesture = ref(0);
 const petName = computed(() => prefs.value.custom && custom.value ? custom.value.manifest.name : prefs.value.character === 'boy' ? '小周' : '小祖');
-const gestures = ['嗨，我在这儿！', '给你打个气！', '又前进了一小步。', '我陪你走走。', '记得喝口水。', '一起专注一会儿。'];
+const gestures = motions.map(m => m.line);
+const cameo = ref(-1);
+let cameoNext = 0;
+let cameoTimer: number;
+function playCameo() {
+  clearTimeout(cameoTimer);
+  cameo.value = cameoNext;
+  cameoNext = (cameoNext+1) % motions.length;
+  const duration = motions[cameo.value].frames.reduce((n, f) => n + Number(f[1]), 0);
+  cameoTimer = window.setTimeout(() => { cameo.value = -1; }, duration);
+}
 const error = ref('');
 const now = ref(Date.now());
 const schedule = computed(() => currentSchedule(versions.value, now.value));
@@ -102,7 +114,9 @@ async function announceShiftEnd(end: number) {
 }
 const action = computed(() => waving.value ? 'open' : !open.value ? 'idle' : earned.value.state === 'working' ? 'working'
   : earned.value.state === 'break' ? 'break' : 'idle');
-const reduced = computed(() => prefs.value.reduced || matchMedia('(prefers-reduced-motion: reduce)').matches);
+const motionMedia = matchMedia('(prefers-reduced-motion: reduce)');
+const systemReduced = ref(motionMedia.matches);
+const reduced = computed(() => prefs.value.reduced || systemReduced.value);
 const monthly = computed(() => periodTotal(versions.value, earned.value.date.slice(0, 7) + '-01', earned.value.date, now.value));
 const forecastTick = computed(() => Math.floor(now.value / 60000) * 60000);
 const forecastDay = computed(() => earned.value.date);
@@ -138,6 +152,7 @@ const states = { waiting: '待上班', working: '工作中', break: '休息中',
 const lines = { waiting: '等你开工！', working: '今天也一起加油！', break: '喝口水，歇一歇。', finished: '收工啦，辛苦了！', off: '今天自由活动！', paid: '好好休息吧！', unpaid: '好好休息吧！' };
 const dialogue = computed(() => {
   if (idleChat.value) {
+    if (desktopPet && !prefs.value.liveChat) return tr(gestures[gesture.value]);
     if (prefs.value.private) return tr(lines[earned.value.state]);
     switch (idleTurn.value % 3) {
       case 0: return tr('今日估算') + ' ' + money(earned.value.amount);
@@ -173,6 +188,20 @@ function finishWelcome() {
   writeLocal('welcomed', true);
   onboarding.value = false;
 }
+const maskWarning = ref(false);
+function toggleMask() {
+  const hide = !prefs.value.private;
+  maskWarning.value = false;
+  try {
+    const next = { ...readPreferences(), private: hide };
+    writeLocal('prefs', next);
+    applyPreferences(next);
+  } catch {
+    // Do not expose amounts after a failed write or overwrite a bad record.
+    if (hide) prefs.value.private = true;
+    maskWarning.value = true;
+  }
+}
 function restoreDisplay(display: DisplaySettings) {
   // A second window may have saved privacy or desktop options since the preview.
   const next = { ...readPreferences(), ...display };
@@ -195,7 +224,6 @@ async function save() {
   try {
     validateSchedule(draft.value);
     if (desktopPanel && prefs.value.startup !== draftPrefs.value.startup) await setStartup(draftPrefs.value.startup);
-    if (desktopPanel && prefs.value.scale !== draftPrefs.value.scale) await resizePet(draftPrefs.value.scale);
     const configured = readLocal('configured', false);
     const hasScheduleChanges = JSON.stringify(draft.value) !== JSON.stringify(versions.value.at(-1)?.schedule);
     const next = !configured ? [{ from: 0, schedule: draft.value }]
@@ -207,7 +235,9 @@ async function save() {
     custom.value = customDraft.value;
     versions.value = next;
     prefs.value = draftPrefs.value;
-    setTopmost(prefs.value.topmost)?.catch(console.error);
+    maskWarning.value = false;
+    if (!readLocal('welcomed', false)) writeLocal('welcomed', true);
+    now.value = Date.now();
     editing.value = false;
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '保存失败';
@@ -254,10 +284,10 @@ function addGoal() {
   goalName.value = ''; goalAmount.value = '';
 }
 function close() {
+  if (desktopPet || desktopPanel) { nativePanel(true)?.catch(console.error); return; }
   backupOpen.value = false;
   editing.value = false;
   open.value = false;
-  if (desktopPanel) nativePanel(true)?.catch(console.error);
 }
 let waveTimer: number;
 function showGesture(automatic = false) {
@@ -267,7 +297,7 @@ function showGesture(automatic = false) {
   gesture.value = (gesture.value + 1) % gestures.length;
   waving.value = !automatic || !reduced.value;
   clearTimeout(waveTimer);
-  waveTimer = window.setTimeout(() => { waving.value = false; idleChat.value = false; }, automatic ? 4200 : 1100);
+  waveTimer = window.setTimeout(() => { waving.value = false; idleChat.value = false; }, automatic ? 4200 : Math.max(1100, motions[gesture.value].frames.reduce((n, f) => n + Number(f[1]), 0)));
 }
 function togglePet() {
   showGesture();
@@ -305,48 +335,96 @@ function symbol(currency: string) { return currencies[currency as keyof typeof c
 function money(value: { toFixed: (places: number) => string }, places = prefs.value.precision, currency = prefs.value.currency) {
   return prefs.value.private ? '••••' : symbol(currency) + value.toFixed(places).replace(/\B(?=(\d{3})+\.)/g, ',');
 }
-let timer: number;
 const unlisten: (() => void)[] = [];
-onMounted(() => {
-  if (desktopPet) {
-    setTopmost(prefs.value.topmost)?.catch(console.error);
-    if (prefs.value.scale !== 100) resizePet(prefs.value.scale)?.catch(console.error);
+const surfaceVisible = ref(!desktopPanel);
+const documentVisible = ref(!document.hidden);
+const suspended = computed(() => !surfaceVisible.value || !documentVisible.value);
+const hasDraft = computed(() => editing.value || backupOpen.value || !!goalName.value || !!goalAmount.value);
+const appearance = computed(() => residentOptions(prefs.value, !!custom.value));
+const draftReason = computed(() => liveReason(draftPrefs.value, !!customDraft.value));
+const reasons = {
+  mini: '迷你金额需要实时计算。',
+  custom: '导入角色使用完整动画播放器。',
+  liveChat: '收入气泡需要实时计算。',
+  shiftReminder: '下班提醒需要跟踪排班。'
+};
+const currentReason = computed(() => liveReason(prefs.value, !!custom.value));
+const modeText = computed(() => draftReason.value ? reasons[draftReason.value] : '只显示小人和动作，收起面板后释放网页内存。');
+
+if (desktopPanel) {
+  watch(appearance, next => { syncPet(next)?.catch(console.error); });
+  watch(hasDraft, active => { editorOpen(active)?.catch(console.error); }, { flush: 'sync' });
+}
+function tick() {
+  if (suspended.value) return;
+  const time = Date.now();
+  if (reminderUntil.value && (time < now.value || time >= reminderUntil.value)) reminderUntil.value = 0;
+  if (!desktopPanel && prefs.value.shiftReminder && (desktopPet || !onboarding.value)) {
+    const end = dueShiftEnd(liveEstimate.value, now.value, time);
+    if (end !== undefined) announceShiftEnd(end).catch(console.error);
   }
-  if (desktopPet || desktopPanel) onDesktopEvent<boolean>('panel-visible', value => { open.value = value; })?.then(stop => { unlisten.push(stop); }).catch(console.error);
-  if (desktopPanel) onDesktopEvent('show-settings', edit)?.then(stop => { unlisten.push(stop); }).catch(console.error);
-  timer = window.setInterval(() => {
-    if (document.hidden) return;
-    const tick = Date.now();
-    // An expired bubble must not reappear if the system clock later moves back.
-    if (reminderUntil.value && (tick < now.value || tick >= reminderUntil.value)) reminderUntil.value = 0;
-    if (!desktopPanel && prefs.value.shiftReminder && (desktopPet || !onboarding.value)) {
-      const end = dueShiftEnd(liveEstimate.value, now.value, tick);
-      if (end !== undefined) announceShiftEnd(end).catch(console.error);
-    }
-    now.value = tick;
-    if (!desktopPanel && (!onboarding.value || desktopPet) && prefs.value.idleChat && !prefs.value.mini
-        && !open.value && !down && now.value >= nextIdleAt) showGesture(true);
-  }, 1000);
-  document.addEventListener('visibilitychange', resetReminder);
+  now.value = time;
+  if (!desktopPanel && (!onboarding.value || desktopPet) && prefs.value.idleChat && !prefs.value.mini
+      && !open.value && !down && now.value >= nextIdleAt) showGesture(true);
+}
+// Timer-free behind a hidden editor. On resume the display is rebuilt from
+// the real clock. The reminder still checks the previously observed shift.
+const clockActive = computed(() => !suspended.value && (desktopPanel
+  ? !editing.value && !backupOpen.value && !onboarding.value
+  : (desktopPet || !onboarding.value) && (open.value || prefs.value.mini || prefs.value.shiftReminder || prefs.value.idleChat)));
+watch(clockActive, (active, _, cleanup) => {
+  if (!active) return;
+  const timer = window.setInterval(tick, 1000);
+  cleanup(() => clearInterval(timer));
+}, { immediate: true, flush: 'sync' });
+function visibilityChange() {
+  documentVisible.value = !document.hidden;
+  resetReminder();
+}
+function motionChange() { systemReduced.value = motionMedia.matches; }
+async function connectDesktop() {
+  if (!desktopPanel && !desktopPet) return;
+  const subscriptions = [
+    onDesktopEvent<boolean>('panel-visible', value => {
+      open.value = value;
+      if (desktopPanel) surfaceVisible.value = value;
+      if (value) now.value = Date.now();
+    }),
+    desktopPanel ? onDesktopEvent('show-settings', () => {
+      onboarding.value = false;
+      if (!editing.value) edit();
+    }) : onDesktopEvent('play-motion', () => showGesture())
+  ];
+  for (const subscription of subscriptions) {
+    const stop = await subscription;
+    if (stop) unlisten.push(stop);
+  }
+  await desktopReady(appearance.value);
+}
+onMounted(() => {
+  connectDesktop().catch(console.error);
+  document.addEventListener('visibilitychange', visibilityChange);
+  motionMedia.addEventListener('change', motionChange);
   window.addEventListener('keydown', onKey);
   window.addEventListener('storage', storageChanged);
 });
 onUnmounted(() => {
-  clearInterval(timer);
   clearTimeout(waveTimer);
+  clearTimeout(cameoTimer);
   unlisten.forEach(stop => stop());
-  document.removeEventListener('visibilitychange', resetReminder);
+  document.removeEventListener('visibilitychange', visibilityChange);
+  motionMedia.removeEventListener('change', motionChange);
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('storage', storageChanged);
 });
 </script>
 
 <template>
-  <main class="stage" :data-theme="prefs.theme" :class="{ 'desktop-pet': desktopPet, 'desktop-panel': desktopPanel, 'reduce-motion': reduced }">
+  <main class="stage" :data-theme="prefs.theme" :class="{ 'suspended': suspended, 'desktop-pet': desktopPet, 'desktop-panel': desktopPanel, 'reduce-motion': reduced }">
     <section v-if="onboarding && !desktopPet" class="panel intro" :class="{ 'panel-entering': !desktopPanel || open }" :aria-label="tr('选择角色')">
       <div class="eyebrow"><i class="block-icon" aria-hidden="true"></i> wagespack</div>
-      <h1>{{ tr('选一位上班搭子') }}</h1>
-      <p>{{ tr('陪你工作、休息，等到下班。') }}</p>
+      <div class="welcome-land"><h1>{{ tr('选一位上班搭子') }}</h1>
+      <p>{{ tr('陪你工作、休息，等到下班。') }}</p></div>
       <div class="choices">
         <button type="button" @click="chooseCharacter('boy')"><PetSprite variant="boy" action="idle" reduced />小周</button>
         <button type="button" @click="chooseCharacter('girl')"><PetSprite variant="girl" action="idle" reduced />小祖</button>
@@ -363,17 +441,35 @@ onUnmounted(() => {
         @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="down = undefined"
         @contextmenu.prevent="contextMenu">
         <span v-if="prefs.mini" class="mini">{{ money(earned.amount) }}<small>{{ tr('今日估算') }}</small></span>
-        <CustomSprite v-else-if="prefs.custom && custom" :character="custom" :action="action" :reduced="reduced" />
-        <PetSprite v-else :variant="prefs.character" :action="action" :gesture="gesture" :reduced="reduced" />
+        <CustomSprite v-else-if="prefs.custom && custom" :character="custom" :action="action" :reduced="reduced || suspended" />
+        <PetSprite v-else :variant="prefs.character" :action="action" :gesture="gesture" :reduced="reduced || suspended" />
       </button>
       </div>
       <section v-if="!desktopPet && (desktopPanel || open)" class="panel dashboard" :class="{ 'panel-entering': open }" :aria-label="tr('工资面板')">
-        <header class="panel-bar"><div class="eyebrow"><i class="block-icon" aria-hidden="true"></i> wagespack <small>{{ earned.date }}</small></div><button type="button" :aria-label="tr('收起面板')" @click="close">×</button></header>
+        <header class="panel-bar">
+          <div class="eyebrow"><i class="block-icon" aria-hidden="true"></i> wagespack <small>{{ earned.date }}</small></div>
+          <div class="panel-actions">
+            <button v-if="!editing && !backupOpen" type="button" class="mask-toggle" :aria-label="tr(prefs.private ? '显示金额' : '隐藏金额')"
+              :title="tr(prefs.private ? '显示金额' : '隐藏金额')" @click="toggleMask">
+              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+                <path v-if="prefs.private" d="M3 3l18 18" stroke-width="2.2"/>
+              </svg>
+            </button>
+            <button type="button" :aria-label="tr('收起面板')" @click="close">×</button>
+          </div>
+        </header>
         <SettingsBackup v-if="backupOpen" :saved="prefs" :restore="restoreDisplay" @back="backupOpen = false" />
         <template v-else-if="!editing">
-          <div class="earnings">
+          <p v-if="maskWarning" role="alert">{{ tr('金额显示设置未能保存，其他窗口可能仍显示金额。') }}</p>
+          <div class="earnings" :class="{ 'long-amount': money(earned.amount).length > 10 }">
+          <button class="cameo" type="button" :aria-label="tr('来个动作')" :title="tr('来个动作')"
+            :data-action="cameo < 0 ? '' : tr(motions[cameo].name)" @click="playCameo">
+            <CustomSprite v-if="prefs.custom && custom" :character="custom" :action="cameo < 0 ? 'idle' : 'open'" :reduced="reduced || suspended || cameo < 0" />
+            <PetSprite v-else :variant="prefs.character" :action="cameo < 0 ? 'idle' : 'open'" :gesture="cameo" :reduced="reduced || suspended" />
+          </button>
           <div class="status" :data-state="earned.state">{{ tr(states[earned.state]) }}</div>
-          <p class="subtle earnings-label">{{ tr('今日估算') }}</p>
+          <span class="subtle earnings-label">{{ tr('今日估算') }}</span>
           <h1><RollingAmount :text="money(earned.amount)" /></h1>
           <p class="subtle rate">{{ money(earned.perSecond, 5) }} / {{ tr('秒') }}</p>
           </div>
@@ -414,6 +510,10 @@ onUnmounted(() => {
             <button type="button" :aria-expanded="toolsOpen" @click="toolsOpen = !toolsOpen">{{ tr('愿望 / 日历') }}</button>
             <button type="button" @click="backupOpen = true">{{ tr('备份与恢复') }}</button>
           </footer>
+          <div v-if="desktopPanel && !toolsOpen" class="mode-line">
+            <span>{{ tr(currentReason ? '实时模式' : '轻量模式') }}</span>
+            <small>{{ tr(currentReason ? reasons[currentReason] : '收起面板后仅保留桌宠。') }}</small>
+          </div>
           <section v-if="toolsOpen" class="tools">
             <h2>{{ tr('本月估算') }}</h2><strong>{{ money(monthly) }}</strong>
             <form class="goal-form" @submit.prevent="addGoal">
@@ -461,16 +561,18 @@ onUnmounted(() => {
           </fieldset>
           <fieldset class="settings-group"><legend>{{ tr('桌宠与界面') }}</legend>
           <div class="settings-character">
-            <CustomSprite v-if="draftPrefs.custom && customDraft" :character="customDraft" action="idle" :reduced="reduced" />
-            <PetSprite v-else :variant="draftPrefs.character" action="open" :gesture="previewGesture" :reduced="reduced" />
+            <CustomSprite v-if="draftPrefs.custom && customDraft" :character="customDraft" action="idle" :reduced="reduced || suspended" />
+            <span v-else class="preview-slot"><PetSprite :variant="draftPrefs.character" action="open" :gesture="previewGesture" :reduced="systemReduced || draftPrefs.reduced || suspended" /></span>
             <div>
               <label>{{ tr('角色') }}<select v-model="draftPrefs.character" @change="draftPrefs.custom = false"><option value="boy">小周</option><option value="girl">小祖</option></select></label>
-              <button v-if="!draftPrefs.custom || !customDraft" type="button" @click="previewGesture = (previewGesture + 1) % gestures.length">{{ tr('预览动作') }}</button>
+              <button v-if="!draftPrefs.custom || !customDraft" type="button" @click="previewGesture = (previewGesture + 1) % gestures.length">{{ tr('预览动作') }} · {{ tr(motions[previewGesture].name) }}</button>
             </div>
           </div>
+          <div v-if="desktopPanel" class="mode-info"><b>{{ tr(draftReason ? '实时模式' : '轻量模式') }}</b><small>{{ tr(modeText) }}</small></div>
           <div class="settings-toggles">
           <label><input v-model="draftPrefs.reduced" type="checkbox">{{ tr('关闭动画') }}</label>
           <label><input v-model="draftPrefs.idleChat" type="checkbox">{{ tr('空闲自动互动') }}</label>
+          <label v-if="desktopPanel"><input v-model="draftPrefs.liveChat" type="checkbox" :disabled="!draftPrefs.idleChat || draftPrefs.private || draftPrefs.mini">{{ tr('空闲时显示收入') }}</label>
           <label><input v-model="draftPrefs.private" type="checkbox">{{ tr('隐藏金额') }}</label>
           <label v-if="desktopPanel"><input v-model="draftPrefs.topmost" type="checkbox">{{ tr('窗口置顶') }}</label>
           <label v-if="desktopPanel"><input v-model="draftPrefs.startup" type="checkbox">{{ tr('开机自启') }}</label>
@@ -489,7 +591,7 @@ onUnmounted(() => {
             <label>{{ tr('动作清单（可选）') }}<input type="file" accept=".json,application/json" @change="fileChanged($event, true)"></label>
             <button type="button" :disabled="importing || !imageFile" @click="importCharacter">{{ tr('预览导入') }}</button>
             <div v-if="customDraft" class="character-preview">
-              <CustomSprite :character="customDraft" action="idle" :reduced="reduced" />
+              <CustomSprite :character="customDraft" action="idle" :reduced="reduced || suspended" />
               <p>{{ customDraft.manifest.name }} · {{ customDraft.manifest.author }} · {{ customDraft.manifest.license }}</p>
               <button type="button" @click="customDraft = null; draftPrefs.custom = false">{{ tr('删除并恢复内置角色') }}</button>
             </div>
